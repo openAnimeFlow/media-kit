@@ -4,11 +4,13 @@
 /// All rights reserved.
 /// Use of this source code is governed by MIT license that can be found in the LICENSE file.
 import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:media_kit/media_kit.dart';
 
 import 'package:media_kit_video/src/video_controller/video_controller.dart';
+import 'package:media_kit_video/src/video_controller/video_texture_frame.dart';
 
 /// {@template platform_video_controller}
 ///
@@ -51,6 +53,85 @@ abstract class PlatformVideoController {
     int? height,
   });
 
+  Future<VideoTextureFrame?> requestVideoTexture({
+    required double scale,
+    required Duration timeout,
+  }) async => null;
+
+  Future<VideoPixelFrame?> readVideoFrame({
+    required double scale,
+    required Duration timeout,
+  }) async => null;
+
+  @protected
+  Future<T?> requestPlatformVideoFrame<T extends VideoOutputFrame>({
+    required MethodChannel channel,
+    required bool Function(int) isActive,
+    required double scale,
+    required Duration timeout,
+  }) {
+    final readPixels = T == VideoPixelFrame;
+    final elapsed = Stopwatch()..start();
+    return player.handle.then<T?>((handle) async {
+      final remaining = timeout - elapsed.elapsed;
+      if (remaining <= Duration.zero || !isActive(handle)) return null;
+
+      final Map<String, Object?>? frame;
+      try {
+        frame = await channel.invokeMapMethod<String, Object?>(
+          'VideoOutputManager.RequestVideoTexture',
+          {
+            'handle': handle.toString(),
+            'scale': scale,
+            'readPixels': readPixels,
+            'timeoutMs': (remaining.inMilliseconds + 1).clamp(1, 0x7fffffff),
+          },
+        );
+      } on MissingPluginException {
+        return null;
+      }
+      if (frame == null) return null;
+
+      final id = frame['id'];
+      final width = frame['width'];
+      final height = frame['height'];
+      final pixels = frame['pixels'];
+      Future<void> release() => channel.invokeMethod<void>(
+        'VideoOutputManager.ReleaseVideoTexture',
+        id,
+      );
+      if (width is! int ||
+          height is! int ||
+          width <= 0 ||
+          height <= 0 ||
+          elapsed.elapsed >= timeout ||
+          !isActive(handle)) {
+        // The Dart timeout does not cancel the native reply. Release late leases.
+        if (id is int) await release();
+        return null;
+      }
+      if (readPixels) {
+        if (id is int) await release();
+        if (pixels is! Uint8List || pixels.length != width * height * 4) {
+          return null;
+        }
+        return VideoPixelFrame(
+          width: width,
+          height: height,
+          bgrxBytes: pixels,
+        ) as T;
+      }
+      if (id is! int) return null;
+      final texture = VideoTextureFrame(
+        id: id,
+        width: width,
+        height: height,
+        release: release,
+      );
+      return texture as T;
+    }).timeout(timeout, onTimeout: () => null);
+  }
+
   /// A [Future] that completes when the first video frame has been rendered.
   Future<void> get waitUntilFirstFrameRendered =>
       waitUntilFirstFrameRenderedCompleter.future;
@@ -79,13 +160,12 @@ class VideoControllerConfiguration {
   /// Default: Platform specific.
   /// * Windows, GNU/Linux, macOS & iOS: `libmpv`
   /// * Android: `gpu`
-  /// * Ohos: `gpu-next`
   final String? vo;
 
   /// Sets the [`--hwdec`](https://mpv.io/manual/stable/#options-hwdec) property on native backend.
   ///
   /// Default: Platform specific.
-  /// * Windows, GNU/Linux, macOS & iOS, Ohos : `auto`
+  /// * Windows, GNU/Linux, macOS & iOS: `auto`
   /// * Android: `auto-safe`
   final String? hwdec;
 

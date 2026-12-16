@@ -54,4 +54,24 @@ public class VideoOutputManager {
             }
         }
     }
+
+    void readVideoFrame(long handle, double scale, VideoFrameReader.Completion completion) {
+        synchronized (lock) {
+            final VideoOutput output = videoOutputs.get(handle);
+            if (output == null) {
+                completion.complete(null);
+                return;
+            }
+            output.readVideoFrame(scale, completion);
+        }
+    }
+
+    public void disposeAll() {
+        synchronized (lock) {
+            for (VideoOutput output : videoOutputs.values()) {
+                output.dispose();
+            }
+            videoOutputs.clear();
+        }
+    }
 }

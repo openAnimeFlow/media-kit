@@ -22,7 +22,7 @@ Pod::Spec.new do |s|
   s.resource_bundles = {
     'media_kit_video_privacy' => ['media_kit_video/Sources/media_kit_video/PrivacyInfo.xcprivacy']
   }
-  
+
   s.source_files = 'media_kit_video/Sources/media_kit_video/plugin/**/*.swift',
                    '../common/mpv/media_kit_mpv.c', '../common/mpv/include/**/*.h'
   s.header_mappings_dir = '../common/mpv/include'

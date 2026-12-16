@@ -8,10 +8,10 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'package:media_kit_video/src/video_controller/platform_video_controller.dart';
+import 'package:media_kit_video/src/video_controller/video_texture_frame.dart';
 
 import 'package:media_kit_video/src/video_controller/native_video_controller/native_video_controller.dart';
 import 'package:media_kit_video/src/video_controller/android_video_controller/android_video_controller.dart';
-import 'package:media_kit_video/src/video_controller/ohos_video_controller/ohos_video_controller.dart';
 import 'package:media_kit_video/src/video_controller/web_video_controller/web_video_controller.dart';
 
 /// {@template video_controller}
@@ -97,13 +97,6 @@ class VideoController {
           );
           platform.complete(result);
           notifier.value = result;
-        } else if (OhosVideoController.supported) {
-          final result = await OhosVideoController.create(
-            player,
-            configuration,
-          );
-          platform.complete(result);
-          notifier.value = result;
         } else if (WebVideoController.supported) {
           final result = await WebVideoController.create(
             player,
@@ -162,6 +155,50 @@ class VideoController {
       width: width,
       height: height,
     );
+  }
+
+  /// Requests a scaled native texture from a supported video backend.
+  ///
+  /// [scale] must be in (0, 1]. Both rendered dimensions use this factor.
+  /// For example, 0.5 produces a 960×540 texture from a 1920×1080 render.
+  /// Returns null while the output is unavailable or busy, when a backend
+  /// does not support this operation, or when no frame arrives by [timeout].
+  /// Call [VideoTextureFrame.release] when done with the frame.
+  Future<VideoTextureFrame?> requestVideoTexture({
+    required double scale,
+    Duration timeout = const Duration(milliseconds: 500),
+  }) {
+    _validateFrameRequest(scale, timeout);
+    return notifier.value?.requestVideoTexture(scale: scale, timeout: timeout) ??
+        Future.value();
+  }
+
+  /// Reads a scaled frame as packed BGRX pixels.
+  ///
+  /// [scale] is in (0, 1]. Returns null for unsupported or busy backends,
+  /// when no frame arrives by [timeout], or for readbacks larger than 32 MiB.
+  /// The returned pixels are Dart-owned and require no release.
+  /// Android surface readback requires API 24 or later.
+  Future<VideoPixelFrame?> readVideoFrame({
+    required double scale,
+    Duration timeout = const Duration(milliseconds: 500),
+  }) {
+    _validateFrameRequest(scale, timeout);
+    return notifier.value?.readVideoFrame(scale: scale, timeout: timeout) ??
+        Future.value();
+  }
+
+  void _validateFrameRequest(double scale, Duration timeout) {
+    if (!scale.isFinite || scale <= 0 || scale > 1) {
+      throw ArgumentError.value(
+        scale,
+        'scale',
+        'must be greater than 0 and at most 1',
+      );
+    }
+    if (timeout <= Duration.zero) {
+      throw ArgumentError.value(timeout, 'timeout', 'must be positive');
+    }
   }
 
   /// A [Future] that completes when the first video frame has been rendered.

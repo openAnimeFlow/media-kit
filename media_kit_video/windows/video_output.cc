@@ -32,10 +32,10 @@ VideoOutput::VideoOutput(int64_t handle,
   auto future = thread_pool_ref_->Post([&]() {
     mpv_set_option_string(handle_, "video-sync", "audio");
     mpv_set_option_string(handle_, "video-timing-offset", "0");
-    
+
     // Initialize video playback with hardware acceleration using native D3D11.
     auto is_hardware_acceleration_enabled = false;
-    
+
     if (configuration.enable_hardware_acceleration) {
       try {
         IDXGIAdapter* flutter_adapter = nullptr;
@@ -46,7 +46,7 @@ VideoOutput::VideoOutput(int64_t handle,
             static_cast<int32_t>(width_.value_or(1)),
             static_cast<int32_t>(height_.value_or(1)),
             flutter_adapter);
-        
+
         // Initialize mpv with the D3D11 device. The render target is supplied
         // per frame through MPV_RENDER_PARAM_D3D11_FBO in Render().
         mpv_d3d11_init_params init_params = {d3d11_renderer_->device()};
@@ -59,7 +59,7 @@ VideoOutput::VideoOutput(int64_t handle,
             {MPV_RENDER_PARAM_D3D11_INIT_PARAMS, &init_params},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
-        
+
         // Create render context.
         if (mpv_render_context_create(&render_context_, handle_, params) == 0) {
           mpv_render_context_set_update_callback(
@@ -69,10 +69,10 @@ VideoOutput::VideoOutput(int64_t handle,
                 that->NotifyRender();
               },
               reinterpret_cast<void*>(this));
-          
+
           // Now create the Flutter texture after successful render context creation
           Resize(width_.value_or(1), height_.value_or(1));
-          
+
           // Set flag to true, indicating that H/W rendering is supported.
           is_hardware_acceleration_enabled = true;
           std::cout << "media_kit: VideoOutput: Using native D3D11 H/W rendering."
@@ -84,7 +84,7 @@ VideoOutput::VideoOutput(int64_t handle,
         }
       } catch (const std::exception& e) {
         // Fallback to software rendering.
-        std::cout << "media_kit: VideoOutput: Failed to initialize D3D11: " 
+        std::cout << "media_kit: VideoOutput: Failed to initialize D3D11: "
                   << e.what() << ", falling back to S/W."
                   << std::endl;
         d3d11_renderer_.reset(nullptr);
@@ -95,7 +95,7 @@ VideoOutput::VideoOutput(int64_t handle,
         d3d11_renderer_.reset(nullptr);
       }
     }
-    
+
     if (!is_hardware_acceleration_enabled) {
       std::cout << "media_kit: VideoOutput: Using S/W rendering." << std::endl;
       // Allocate a "large enough" buffer ahead of time.
@@ -150,9 +150,63 @@ VideoOutput::~VideoOutput() {
   }
   texture_id_ = 0;
 
-  thread_pool_ref_->Post([render_context = render_context_]() {
-    if (render_context) mpv_render_context_free(render_context);
+  thread_pool_ref_->Post([this]() {
+    frame_requests_->Deliver(nullptr);
+    if (render_context_) mpv_render_context_free(render_context_);
   }).wait();
+}
+
+MediaKitVideoD3D11FrameRequestResult VideoOutput::RequestD3D11Frame(
+    MediaKitVideoD3D11FrameCallback callback, void* user_data,
+    std::weak_ptr<D3D11FrameRequestSlot>* slot) {
+  if (!d3d11_renderer_) {
+    return MEDIA_KIT_VIDEO_FRAME_UNSUPPORTED;
+  }
+  if (!frame_requests_->Request(callback, user_data)) {
+    return MEDIA_KIT_VIDEO_FRAME_BUSY;
+  }
+  if (slot) *slot = frame_requests_;
+  return MEDIA_KIT_VIDEO_FRAME_QUEUED;
+}
+
+bool VideoOutput::CancelD3D11Frame(
+    MediaKitVideoD3D11FrameCallback callback, void* user_data) {
+  return frame_requests_->Cancel(callback, user_data);
+}
+
+bool D3D11FrameRequestSlot::Request(MediaKitVideoD3D11FrameCallback callback,
+                                   void* user_data) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_) return false;
+  pending_ = RequestData{callback, user_data};
+  return true;
+}
+
+bool D3D11FrameRequestSlot::Cancel(MediaKitVideoD3D11FrameCallback callback,
+                                  void* user_data) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!pending_ || pending_->callback != callback ||
+      pending_->user_data != user_data) {
+    return false;
+  }
+  pending_.reset();
+  return true;
+}
+
+void D3D11FrameRequestSlot::Deliver(ID3D11Texture2D* texture) {
+  std::optional<RequestData> request;
+  {
+    std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+    if (!texture) {
+      lock.lock();
+    } else if (!lock.try_lock()) {
+      return;
+    }
+    request.swap(pending_);
+  }
+  if (request) {
+    request->callback(request->user_data, texture);
+  }
 }
 
 void VideoOutput::NotifyRender() {
@@ -169,7 +223,8 @@ void VideoOutput::Render() {
     if (d3d11_renderer_ != nullptr) {
       // mpv renders into the mailbox slot owned by the producer and flushes
       // its work to the immediate context before returning.
-      mpv_d3d11_fbo fbo = {d3d11_renderer_->render_target()};
+      auto* texture = d3d11_renderer_->render_target();
+      mpv_d3d11_fbo fbo = {texture};
       mpv_render_param params[]{
           {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
           {MPV_RENDER_PARAM_INVALID, nullptr},
@@ -177,6 +232,9 @@ void VideoOutput::Render() {
       // Publish the slot only if mpv actually rendered into it.
       if (mpv_render_context_render(render_context_, params) >= 0) {
         mpv_render_context_report_swap(render_context_);
+        if (!destroyed_ && texture) {
+          frame_requests_->Deliver(texture);
+        }
         d3d11_renderer_->ProducerCommit();
       }
     }
@@ -306,7 +364,7 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
     // Resize the D3D11 texture.
     d3d11_renderer_->SetSize(static_cast<int32_t>(required_width),
                             static_cast<int32_t>(required_height));
-    
+
     auto texture = std::make_unique<FlutterDesktopGpuSurfaceDescriptor>();
     texture->struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
     // Seed with the latest-completed-slot handle so Flutter has a valid

@@ -38,6 +38,7 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
     private boolean surfaceTextureNotified = false;
 
     private final Object lock = new Object();
+    private final VideoFrameReader frameReader = new VideoFrameReader();
 
     VideoOutput(TextureRegistry textureRegistryReference, boolean enableSurfaceProducer, TextureUpdateCallback textureUpdateCallback) {
         this.textureUpdateCallback = textureUpdateCallback;
@@ -59,6 +60,7 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
 
     public void dispose() {
         synchronized (lock) {
+            frameReader.close();
             if (enableSurfaceProducer) {
                 try {
                     surfaceProducer.getSurface().release();
@@ -80,6 +82,10 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
                 }
             }
         }
+    }
+
+    void readVideoFrame(double scale, VideoFrameReader.Completion completion) {
+        frameReader.read(scale, completion);
     }
 
     public void setSurfaceSize(int width, int height) {
@@ -108,6 +114,7 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
                     surfaceTextureHeight = height;
                     surfaceTextureNotified = true;
                     createSurfaceTextureSurface();
+                    frameReader.setSource(surfaceTextureSurface, width, height);
                     textureUpdateCallback.onTextureUpdate(id, wid, surfaceTextureWidth, surfaceTextureHeight);
                 } catch (Throwable e) {
                     Log.e(TAG, "setSurfaceSize", e);
@@ -121,7 +128,9 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
         synchronized (lock) {
             Log.i(TAG, "onSurfaceAvailable");
             id = surfaceProducer.id();
-            wid = newGlobalObjectRef(surfaceProducer.getSurface());
+            final Surface surface = surfaceProducer.getSurface();
+            wid = newGlobalObjectRef(surface);
+            frameReader.setSource(surface, surfaceProducer.getWidth(), surfaceProducer.getHeight());
             textureUpdateCallback.onTextureUpdate(id, wid, surfaceProducer.getWidth(), surfaceProducer.getHeight());
         }
     }
@@ -130,6 +139,7 @@ public class VideoOutput implements TextureRegistry.SurfaceProducer.Callback {
     public void onSurfaceCleanup() {
         synchronized (lock) {
             Log.i(TAG, "onSurfaceCleanup");
+            frameReader.setSource(null, 0, 0);
             textureUpdateCallback.onTextureUpdate(id, 0, surfaceProducer.getWidth(), surfaceProducer.getHeight());
             if (wid != 0) {
                 final long widReference = wid;

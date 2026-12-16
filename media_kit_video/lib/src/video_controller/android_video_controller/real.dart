@@ -14,6 +14,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'package:media_kit_video/src/utils/query_decoders.dart';
 import 'package:media_kit_video/src/video_controller/platform_video_controller.dart';
+import 'package:media_kit_video/src/video_controller/video_texture_frame.dart';
 
 /// {@template android_video_controller}
 ///
@@ -220,6 +221,18 @@ class AndroidVideoController extends PlatformVideoController {
       '[AndroidVideoController.setSize] is not available on Android',
     );
   }
+
+  @override
+  Future<VideoPixelFrame?> readVideoFrame({
+    required double scale,
+    required Duration timeout,
+  }) =>
+      requestPlatformVideoFrame<VideoPixelFrame>(
+        channel: _channel,
+        isActive: (handle) => identical(_controllers[handle], this),
+        scale: scale,
+        timeout: timeout,
+      );
 
   /// Disposes the instance. Releases allocated resources back to the system.
   Future<void> _dispose() async {
